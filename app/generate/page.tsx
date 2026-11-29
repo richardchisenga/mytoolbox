@@ -149,7 +149,7 @@ export default function GeneratePage() {
           if (topicRes.ok) {
             const data = await topicRes.json();
             setCurriculumTopics(data.topics || []);
-            setSourceStatus(data.hasCDCSource ? "VERIFIED_CDC_LIBRARY_AVAILABLE" : (data.hasLocalSource ? "VERIFIED_LOCAL_PACK_AVAILABLE" : "NO_CDC_SOURCE"));
+            setSourceStatus(data.sourceStatus || (data.hasCDCSource ? "OFFICIAL_CDC_DOCUMENTS_AVAILABLE" : (data.hasLocalSource ? "LOCAL_CURRICULUM_TOPICS_AVAILABLE" : "OFFICIAL_SOURCE_NOT_FOUND")));
           }
         }
       } catch (e) {
@@ -603,8 +603,20 @@ export default function GeneratePage() {
                   </datalist>
                 )}
                 {curriculum === "cbc" && (
-                  <p className={`text-xs mt-1 ${sourceStatus === "VERIFIED_LOCAL_PACK_AVAILABLE" ? "text-green-700" : "text-amber-700"}`}>
-                    {sourceStatus === "VERIFIED_CDC_LIBRARY_AVAILABLE" ? "✓ Verified CDC Digital Library resource available for this selection." : sourceStatus === "VERIFIED_LOCAL_PACK_AVAILABLE" ? "✓ Verified local curriculum source pack available." : sourceStatus === "OFFICIAL_SOURCE_REGISTERED_NO_LOCAL_PACK" ? "✓ Official CDC/DCD source registered, but no CDC topic resource was found for this selection." : "No CDC resource was found for this selection. Custom topics remain allowed without false official claims."}
+                  <p className={`text-xs mt-1 ${["OFFICIAL_CDC_TOPICS_INDEXED", "OFFICIAL_MINISTRY_TOPICS_INDEXED", "OFFICIAL_DOCUMENTS_FOUND_TOPICS_NOT_INDEXED", "OFFICIAL_CDC_DOCUMENTS_AVAILABLE"].includes(sourceStatus) ? "text-green-700" : "text-amber-700"}`}>
+                    {sourceStatus === "OFFICIAL_CDC_TOPICS_INDEXED" || sourceStatus === "OFFICIAL_CDC_DOCUMENTS_AVAILABLE"
+                      ? "✓ MyToolbox found CDC curriculum documents and is extracting the official topics automatically."
+                      : sourceStatus === "OFFICIAL_MINISTRY_TOPICS_INDEXED"
+                      ? "✓ MyToolbox found the Ministry syllabus and extracted curriculum topics automatically."
+                      : sourceStatus === "OFFICIAL_DOCUMENTS_FOUND_TOPICS_NOT_INDEXED"
+                      ? "✓ Official documents were found. MyToolbox will inspect the document text for your exact topic when you generate."
+                      : sourceStatus === "LOCAL_CURRICULUM_TOPICS_AVAILABLE"
+                      ? "A local curriculum index is available. MyToolbox still checks the official CDC and Ministry sources during generation."
+                      : sourceStatus === "VERIFIED_LOCAL_PACK_AVAILABLE"
+                      ? "A saved curriculum source is available. MyToolbox will also check live official sources during generation."
+                      : sourceStatus === "OFFICIAL_SOURCE_REGISTERED_NO_LOCAL_PACK"
+                      ? "The official Ministry source is registered. MyToolbox will check the live source when generating."
+                      : "MyToolbox will search the CDC Digital Library and Ministry syllabus for a matching topic when you generate."}
                   </p>
                 )}
               </div>
@@ -641,7 +653,7 @@ export default function GeneratePage() {
                 disabled={isGenerating}
                 className="bg-gray-800 text-white px-6 py-3 rounded-md hover:bg-gray-700 disabled:opacity-50 w-full font-semibold"
               >
-                {isGenerating ? "Generating..." : "Generate Lesson"}
+                {isGenerating ? "Checking official syllabus & generating..." : "Check CDC / Ministry & Generate Lesson"}
               </button>
             </div>
           </form>
@@ -659,14 +671,33 @@ export default function GeneratePage() {
                     {generatedLesson.curriculum.toUpperCase()}
                   </span>
                 )}
-                {generatedLesson.curriculum === "cbc" && generatedLesson.curriculumSourceStatus && (
-                  <div className={`mt-3 p-3 rounded-md text-sm ${generatedLesson.curriculumSourceStatus === "VERIFIED_LOCAL_PACK_MATCH" ? "bg-green-50 border border-green-200 text-green-800" : "bg-yellow-50 border border-yellow-200 text-yellow-800"}`}>
-                    <strong>Curriculum alignment:</strong>{" "}
-                    {generatedLesson.curriculumSourceStatus === "VERIFIED_LOCAL_PACK_MATCH"
-                      ? `Matched ${generatedLesson.curriculumMatch?.subTopic || generatedLesson.topic} in the local CBC curriculum source index.`
-                      : "No local curriculum source match was found. The lesson was generated without claiming an unverified syllabus match."}
-                  </div>
-                )}
+                {generatedLesson.curriculum === "cbc" && generatedLesson.curriculumSourceStatus && (() => {
+                  const status = generatedLesson.curriculumSourceStatus;
+                  const source = generatedLesson.curriculumSource || {};
+                  const match = generatedLesson.curriculumMatch || {};
+                  const cdcMatch = status === "VERIFIED_CDC_LIBRARY_MATCH";
+                  const ministryMatch = status === "VERIFIED_MINISTRY_SYLLABUS_MATCH" || status === "VERIFIED_OFFICIAL_REMOTE_MATCH";
+                  const localMatch = status === "VERIFIED_LOCAL_PACK_MATCH";
+                  const liveMatch = cdcMatch || ministryMatch;
+                  return (
+                    <div className={`mt-3 p-3 rounded-md text-sm ${liveMatch || localMatch ? "bg-green-50 border border-green-200 text-green-800" : "bg-yellow-50 border border-yellow-200 text-yellow-800"}`}>
+                      <strong>Curriculum alignment:</strong>{" "}
+                      {cdcMatch
+                        ? `Matched ${match.subTopic || match.topic || generatedLesson.topic} in an official CDC Digital Library document.`
+                        : ministryMatch
+                        ? `Matched ${match.subTopic || match.topic || generatedLesson.topic} in an official Ministry of Education syllabus.`
+                        : localMatch
+                        ? `Matched ${match.subTopic || generatedLesson.topic} in the saved curriculum source index.`
+                        : status === "LOCAL_CURRICULUM_INDEX_MATCH_NOT_LIVE_VERIFIED"
+                        ? "A local topic row matched, but the live CDC/Ministry lookup did not independently verify it."
+                        : "No exact official topic match was found. This lesson has not been labelled as officially syllabus-aligned."}
+                      {source.termVerified === false && <span> The official source confirms the topic for this grade/form, but does not independently confirm the selected school term.</span>}
+                      {(source.resourceUrl || source.officialSource || match.officialSource || match.cdcResourceUrl) && (
+                        <div className="mt-1"><a className="underline" target="_blank" rel="noreferrer" href={source.resourceUrl || source.officialSource || match.officialSource || match.cdcResourceUrl}>View official curriculum source</a></div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               <div className="flex gap-2">
                 <button
