@@ -13,7 +13,7 @@ const multer = require('multer');
 const pdfParse = require('pdf-parse');
 const { getCurriculumContext, getCurriculumContextAsync, formatContext, listCurriculumSources, listCurriculumRows, catalogSubjects, getReferenceTitles, getRegisteredOfficialSource } = require('./utils/curriculumContext');
 const { getCBCSubjectProfile } = require('./utils/cbcSubjectProfiles');
-const { listCDCResources, loadCDCRows } = require('./utils/cdcLibrary');
+const { listCDCResources, loadCDCRows, loadMinistryRows } = require('./utils/cdcLibrary');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -43,37 +43,7 @@ async function getOnlineResearchContext({ curriculum, grade, subject, term = '',
 }
 
 const prisma = new PrismaClient();
-
 const JWT_SECRET = process.env.JWT_SECRET;
-
-function curriculumKey(value) { return String(value || '').trim().toLowerCase().replace(/\s+/g, ' '); }
-async function getCurriculumContextWithApprovedPacks(args) {
-  const base = await getCurriculumContextAsync(args);
-  if (base?.matched) return base;
-  try {
-    const curriculum = String(args.curriculum || 'cbc').toLowerCase();
-    const packs = await prisma.curriculumPack.findMany({
-      where: { active: true, curriculum, grade: args.grade, subject: args.subject, term: args.term || '' },
-      orderBy: [{ version: 'desc' }, { approvedAt: 'desc' }], take: 10
-    });
-    const topic = curriculumKey(args.topic), subtopic = curriculumKey(args.subtopic);
-    for (const pack of packs) {
-      const rows = Array.isArray(pack.rows) ? pack.rows : [];
-      const match = rows.find(row => {
-        const t = curriculumKey(row.topic), st = curriculumKey(row.subTopic || row.subtopic);
-        return (topic && (t === topic || st === topic || (t && (t.includes(topic) || topic.includes(t))) || (st && (st.includes(topic) || topic.includes(st))))) ||
-          (subtopic && st && (st === subtopic || st.includes(subtopic) || subtopic.includes(st)));
-      });
-      if (match) return {
-        matched: true, sourceStatus: 'VERIFIED_APPROVED_IMPORTED_PACK_MATCH',
-        source: { sourceType: 'admin_approved_curriculum_pack', sourceBasis: pack.sourceBasis, officialSource: pack.sourceUrl, resourceTitle: pack.sourceTitle, subject: pack.subject, grade: pack.grade, term: pack.term, version: pack.version, packId: pack.id },
-        match, availableTopics: [...new Set(rows.map(r => r.topic).filter(Boolean))]
-      };
-    }
-  } catch (error) { console.warn('Approved curriculum pack lookup failed:', error.message); }
-  return base;
-}
-
 
 // ============ DEEPSEEK AI CLIENT ============
 const deepseek = new OpenAI({
@@ -143,17 +113,6 @@ const notesUpload = multer({
     cb(new Error('Unsupported file type. Upload PDF, DOC, DOCX, TXT, MD, CSV or JSON.'));
   }
 });
-// Official syllabus uploads are processed in memory; no ephemeral Render disk is required.
-const syllabusUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    const ext = (file.originalname.split('.').pop() || '').toLowerCase();
-    if (['pdf', 'docx', 'txt'].includes(ext)) return cb(null, true);
-    cb(new Error('Upload an official syllabus as PDF, DOCX or TXT (maximum 20 MB).'));
-  }
-});
-
 // ============ AUTHENTICATION MIDDLEWARE ============
 const authenticate = (req, res, next) => {
   try {
@@ -2320,16 +2279,7 @@ app.post('/api/lessons/generate', authenticate, async (req, res) => {
     try {
       let prompt;
       
-      curriculumContext = await getCurriculumContextWithApprovedPacks({ curriculum: curriculumType, grade, subject, term, topic, subtopic });
-      if (curriculumType === 'cbc' && !curriculumContext?.matched && req.body?.allowUnverifiedDraft !== true) {
-        return res.status(422).json({
-          error: 'A verified CDC/Ministry syllabus match could not be found for this grade, subject, term and topic. MyToolbox will not label an unverified lesson as syllabus-aligned.',
-          code: 'CBC_SYLLABUS_MATCH_REQUIRED',
-          curriculumSourceStatus: curriculumContext?.sourceStatus || 'SOURCE_NOT_FOUND',
-          availableTopics: curriculumContext?.availableTopics || [],
-          suggestion: 'Check the selected grade, subject and term, or explicitly request an unverified teacher-topic draft.'
-        });
-      }
+      curriculumContext = await getCurriculumContextAsync({ curriculum: curriculumType, grade, subject, term, topic, subtopic });
       const onlineResearch = ''; // Online research disabled to keep generation dependent on official curriculum sources only.
       if (curriculumType === 'cbc') {
         prompt = generateCBCPrompt(topic, grade, subject, classSize, user, subtopic, term, curriculumContext);
@@ -2748,8 +2698,6 @@ Return ONLY the JSON object, no other text.
     if (curriculumType === 'cbc') {
       responseData.lessonProgression = lessonProgressionArray;
       responseData.curriculumSourceStatus = curriculumContext?.sourceStatus || 'SOURCE_NOT_FOUND';
-      responseData.isCurriculumVerified = Boolean(curriculumContext?.matched);
-      responseData.curriculumVerificationNote = curriculumContext?.matched ? 'Topic matched to retrieved curriculum source.' : 'Unverified teacher-topic draft; verify against the official syllabus before use.';
       responseData.curriculumSource = curriculumContext?.source || null;
       responseData.curriculumMatch = curriculumContext?.match || null;
     } else {
@@ -2768,43 +2716,6 @@ Return ONLY the JSON object, no other text.
       details: error.message
     });
   }
-});
-
-// Generate one saved lesson per instructional row in a saved Scheme of Work.
-// Requests are processed sequentially through the same authenticated lesson endpoint,
-// so existing validation, curriculum matching and subscription limits still apply.
-app.post('/api/lessons/generate-from-scheme', authenticate, async (req, res) => {
-  try {
-    const { schemeId, weeks: selectedWeeks, classSize = 40 } = req.body || {};
-    if (!schemeId) return res.status(400).json({ error: 'schemeId is required' });
-    const scheme = await prisma.scheme.findFirst({ where: { id: schemeId, userId: req.userId } });
-    if (!scheme) return res.status(404).json({ error: 'Scheme of Work not found' });
-    const allWeeks = Array.isArray(scheme.weeks) ? scheme.weeks : [];
-    const wanted = Array.isArray(selectedWeeks) && selectedWeeks.length ? new Set(selectedWeeks.map(Number)) : null;
-    const planned = allWeeks.filter(w => !w.isAssessment && !w.isRevision && !w.isTest && (!wanted || wanted.has(Number(w.week))));
-    if (!planned.length) return res.status(422).json({ error: 'The selected scheme has no instructional topic rows to generate.' });
-    if (planned.length > 20) return res.status(400).json({ error: 'Generate a maximum of 20 lesson plans per batch.' });
-    const authorization = req.headers.authorization || '';
-    const results = [];
-    for (const week of planned) {
-      const nested = Array.isArray(week.topics) ? week.topics[0] || {} : {};
-      const topic = week.topic || nested.topic || '';
-      const subtopic = week.subTopic || week.subtopic || nested.subTopic || nested.subtopic || '';
-      if (!topic) { results.push({ week: week.week, status: 'skipped', reason: 'No topic in scheme row' }); continue; }
-      try {
-        const response = await fetch(`http://127.0.0.1:${PORT}/api/lessons/generate`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authorization },
-          body: JSON.stringify({ topic, subtopic, grade: scheme.grade, subject: scheme.subject, term: scheme.term, curriculum: scheme.curriculum || 'cbc', classSize })
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          results.push({ week: week.week, topic, status: 'failed', code: data.code || '', reason: data.error || `HTTP ${response.status}` });
-          if ([403, 422].includes(response.status)) break;
-        } else results.push({ week: week.week, topic, status: 'generated', lessonId: data.id, curriculumSourceStatus: data.curriculumSourceStatus, isCurriculumVerified: data.isCurriculumVerified });
-      } catch (error) { results.push({ week: week.week, topic, status: 'failed', reason: error.message }); break; }
-    }
-    res.status(200).json({ schemeId, totalRequested: planned.length, generated: results.filter(r => r.status === 'generated').length, results, message: 'Batch finished. Review failed or skipped rows before relying on the term plan.' });
-  } catch (error) { console.error('Batch lesson generation error:', error); res.status(500).json({ error: 'Failed to generate lessons from Scheme of Work' }); }
 });
 
 // ============ SCHEME OF WORK GENERATION ROUTE ============
@@ -2872,53 +2783,37 @@ app.post('/api/schemes/generate', authenticate, async (req, res) => {
     if (curriculumType === 'cbc') {
       try {
         const cdcResources = await listCDCResources({ grade, subject, term });
-        const cdcRows = await loadCDCRows({ grade, subject, term });
+        let cdcRows = await loadCDCRows({ grade, subject, term });
+        let ministryRows = [];
+        if (!cdcRows.length) ministryRows = await loadMinistryRows({ grade, subject, term });
+        cdcRows = [...cdcRows, ...ministryRows];
         if (cdcRows.length || cdcResources.length) {
-          sourcePacks = cdcResources.length
-            ? cdcResources.map((r) => ({
-                curriculum: 'cbc', subject, grade, term, sourceType: 'cdc_digital_library',
-                sourceBasis: 'CDC Digital Library — Curriculum Development Centre, Ministry of Education, Zambia',
-                officialSource: r.url, file: `cdc:${r.id}`,
-                title: r.title, resourceUrl: r.url, topics: [...new Set(cdcRows.filter(x => x.cdcResourceUrl === r.url || x.cdcResourceTitle === r.title).map(x => x.topic).filter(Boolean))],
-                subtopics: [...new Set(cdcRows.filter(x => x.cdcResourceUrl === r.url || x.cdcResourceTitle === r.title).map(x => x.subTopic).filter(Boolean))]
-              }))
-            : [{
-                curriculum: 'cbc', subject, grade, term,
-                sourceType: 'ministry_dcd_syllabus',
-                sourceBasis: 'Ministry of Education, Directorate of Curriculum Development — finalized syllabus',
-                officialSource: cdcRows[0]?.officialSource || '', file: 'ministry:dcd',
-                title: cdcRows[0]?.cdcResourceTitle || `${subject} ${grade} finalized syllabus`,
-                resourceUrl: cdcRows[0]?.cdcResourceUrl || cdcRows[0]?.officialSource || '',
-                topics: [...new Set(cdcRows.map(x => x.topic).filter(Boolean))],
-                subtopics: [...new Set(cdcRows.map(x => x.subTopic || x.subtopic).filter(Boolean))]
-              }];
-          if (cdcRows.length) sourceRowsDetailed = cdcRows.map((row) => ({ ...row, _source: { subject, grade, term, sourceType: row.sourceType || (cdcResources.length ? 'cdc_digital_library' : 'ministry_dcd_syllabus'), sourceBasis: row.sourceBasis || (cdcResources.length ? 'CDC Digital Library — Curriculum Development Centre, Ministry of Education, Zambia' : 'Ministry of Education, Directorate of Curriculum Development — finalized syllabus'), officialSource: row.cdcResourceUrl || row.officialSource || '', file: `${cdcResources.length ? 'cdc' : 'ministry'}:${row.cdcResourceTitle || ''}` } }));
+          const ministryOnly = !cdcRows.some(row => row.sourceType === 'cdc_digital_library');
+          sourcePacks = [
+            ...cdcResources.map((r) => ({
+              curriculum: 'cbc', subject, grade, term, sourceType: 'cdc_digital_library',
+              sourceBasis: 'CDC Digital Library — Curriculum Development Centre, Ministry of Education, Zambia',
+              officialSource: r.url, file: `cdc:${r.id}`,
+              title: r.title, resourceUrl: r.url,
+              topics: [...new Set(cdcRows.filter(x => x.cdcResourceUrl === r.url || x.cdcResourceTitle === r.title).map(x => x.topic).filter(Boolean))],
+              subtopics: [...new Set(cdcRows.filter(x => x.cdcResourceUrl === r.url || x.cdcResourceTitle === r.title).map(x => x.subTopic).filter(Boolean))]
+            })),
+            ...(ministryRows.length ? [{
+              curriculum: 'cbc', subject, grade, term,
+              sourceType: 'ministry_dcd_syllabus',
+              sourceBasis: 'Ministry of Education, Directorate of Curriculum Development — finalized syllabus',
+              officialSource: ministryRows[0]?.officialSource || '', file: 'ministry:dcd',
+              title: ministryRows[0]?.cdcResourceTitle || `${subject} ${grade} finalized syllabus`,
+              resourceUrl: ministryRows[0]?.cdcResourceUrl || ministryRows[0]?.officialSource || '',
+              topics: [...new Set(ministryRows.map(x => x.topic).filter(Boolean))],
+              subtopics: [...new Set(ministryRows.map(x => x.subTopic || x.subtopic).filter(Boolean))]
+            }] : [])
+          ];
+          if (cdcRows.length) sourceRowsDetailed = cdcRows.map((row) => ({ ...row, _source: { subject, grade, term, sourceType: row.sourceType || (ministryOnly ? 'ministry_dcd_syllabus' : 'cdc_digital_library'), sourceBasis: row.sourceBasis || 'Official CDC / Ministry of Education curriculum resource', officialSource: row.cdcResourceUrl || row.officialSource || '', file: `${String(row.sourceType || '').includes('ministry') ? 'ministry' : 'cdc'}:${row.cdcResourceTitle || ''}` } }));
         }
       } catch (error) {
         console.warn(`⚠️ CDC scheme source lookup failed: ${error.message}`);
       }
-    }
-
-    // Approved database packs are durable on Render and supplement the bundled/CDC indexes.
-    // CDC remains first priority when it supplies extractable rows for this exact selection.
-    if (sourceRowsDetailed.length === 0) {
-      try {
-        const approved = await prisma.curriculumPack.findMany({ where: { active:true, curriculum:curriculumType, grade, subject, term:term || '' }, orderBy:{version:'desc'} });
-        for (const pack of approved) {
-          sourcePacks.push({ curriculum:pack.curriculum,grade:pack.grade,subject:pack.subject,term:pack.term,sourceType:'admin_approved_curriculum_pack',sourceBasis:pack.sourceBasis,officialSource:pack.sourceUrl,file:`approved:${pack.id}`,title:pack.sourceTitle,version:pack.version });
-          sourceRowsDetailed.push(...(Array.isArray(pack.rows)?pack.rows:[]).map(row=>({...row,_source:{subject:pack.subject,grade:pack.grade,term:pack.term,sourceType:'admin_approved_curriculum_pack',sourceBasis:pack.sourceBasis,officialSource:pack.sourceUrl,file:`approved:${pack.id}`,version:pack.version}})));
-        }
-      } catch(error) { console.warn('Approved pack scheme lookup failed:',error.message); }
-    }
-
-    if (curriculumType === 'cbc' && sourceRowsDetailed.length === 0) {
-      return res.status(422).json({
-        error: 'No extractable official syllabus topic rows are available for this grade, subject and term. A syllabus-compliant Scheme of Work cannot be generated yet.',
-        code: 'CBC_SCHEME_SOURCE_ROWS_REQUIRED',
-        curriculumSourceStatus: sourcePacks.length ? 'OFFICIAL_RESOURCE_FOUND_BUT_NOT_INDEXED' : 'NO_OFFICIAL_SOURCE_FOUND',
-        sources: sourcePacks,
-        suggestion: 'Import the matching CDC syllabus/teaching module into the curriculum library, then retry. Do not use generic or randomly ordered topics.'
-      });
     }
 
     const sourceRows = sourceRowsDetailed.map((row) => ({
@@ -2970,7 +2865,7 @@ app.post('/api/schemes/generate', authenticate, async (req, res) => {
         for (const week of Object.keys(customTopics)) {
           if (customTopics[week]) {
             customTopicsString += `Week ${week}: ${customTopics[week]}\n`;
-            const ctx = await getCurriculumContextWithApprovedPacks({ curriculum: curriculumType, grade, subject, term, topic: customTopics[week], subtopic: customSubtopics[week] });
+            const ctx = await getCurriculumContextAsync({ curriculum: curriculumType, grade, subject, term, topic: customTopics[week], subtopic: customSubtopics[week] });
             if (ctx.matched) matchedSourceDetails += `Week ${week}: ${formatContext(ctx)}\n`;
           }
         }
@@ -3290,7 +3185,7 @@ Return ONLY the JSON object, no other text.
       assessmentWeeks: assessmentWeeksList,
       testTopics: testTopics || [`Mid-term test on ${subject}`, `End of term test on ${subject}`],
       curriculum: curriculumType,
-      curriculumSourceStatus: curriculumType === 'cbc' ? (sourcePacks.some(s => s.sourceType === 'cdc_digital_library') ? 'VERIFIED_CDC_LIBRARY_AVAILABLE' : (sourcePacks.length ? 'VERIFIED_LOCAL_PACK_AVAILABLE' : 'NO_CDC_SOURCE')) : (sourcePacks.length ? 'VERIFIED_LOCAL_PACK_AVAILABLE' : 'OBC_MODE'),
+      curriculumSourceStatus: curriculumType === 'cbc' ? (sourcePacks.some(s => s.sourceType === 'cdc_digital_library') ? 'OFFICIAL_CDC_DOCUMENTS_AVAILABLE' : (sourcePacks.length ? 'LOCAL_CURRICULUM_SOURCES_AVAILABLE' : 'NO_CDC_SOURCE')) : (sourcePacks.length ? 'LOCAL_CURRICULUM_SOURCES_AVAILABLE' : 'OBC_MODE'),
       curriculumSources: sourcePacks,
       createdAt: new Date().toISOString()
     };
@@ -3797,29 +3692,28 @@ app.delete('/api/notes/:id', authenticate, async (req, res) => {
 
 // ============ ASSESSMENTS ROUTES ============
 
-// Generate a curriculum-grounded assessment with DeepSeek. Generic fallback questions are deliberately disabled.
+// Generate a topic-specific assessment with DeepSeek. Falls back to a
+// deterministic Zambia-school-friendly set if AI is unavailable or malformed.
 app.post('/api/assessments/generate', authenticate, async (req, res) => {
   try {
-    const { title, type = 'test', subject, grade, topic, subtopic = '', term = '', curriculum = 'cbc', description = '' } = req.body || {};
+    const { title, type = 'test', subject, grade, topic, description = '' } = req.body || {};
     if (!title || !subject || !grade || !topic) {
       return res.status(400).json({ error: 'Title, subject, grade and topic are required.' });
     }
 
-    const curriculumType = String(curriculum || 'cbc').toLowerCase();
-    const curriculumContext = await getCurriculumContextWithApprovedPacks({ curriculum: curriculumType, grade, subject, term, topic, subtopic });
-    if (curriculumType === 'cbc' && !curriculumContext?.matched) {
-      return res.status(422).json({ error: 'No matching official syllabus row was found. Assessment generation requires a verified topic, sub-topic and curriculum outcome.', code: 'ASSESSMENT_SYLLABUS_MATCH_REQUIRED', curriculumSourceStatus: curriculumContext?.sourceStatus || 'SOURCE_NOT_FOUND' });
-    }
-    const match = curriculumContext?.match || {};
-    const competence = match.specificCompetence || match.specificCompetences || match.specificOutcome || '';
-    const expectedStandard = match.expectedStandard || match.expectedStandards || '';
-    const curriculumEvidence = match.knowledge || match.officialExcerpt || '';
+    const fallback = [
+      { id: 'q1', type: 'multiple-choice', question: `Which statement best describes ${topic} in ${subject}?`, options: [`A correct definition or principle of ${topic}`, `An unrelated concept`, `A historical date only`, `A laboratory safety rule only`], answer: `A correct definition or principle of ${topic}`, marks: 2 },
+      { id: 'q2', type: 'multiple-choice', question: `Which example correctly demonstrates ${topic}?`, options: [`A relevant example of ${topic}`, `An unrelated example`, `A contradiction of ${topic}`, `None of the above`], answer: `A relevant example of ${topic}`, marks: 2 },
+      { id: 'q3', type: 'short-answer', question: `Define ${topic} and give two important points about it.`, answer: `A correct definition plus two relevant points about ${topic}.`, marks: 4 },
+      { id: 'q4', type: 'short-answer', question: `Explain how ${topic} applies to a practical or everyday situation.`, answer: `A clear topic-specific explanation with a relevant example.`, marks: 5 },
+      { id: 'q5', type: 'essay', question: `Discuss ${topic}. Include key concepts, examples and its importance in ${subject}.`, answer: `Award marks for accurate concepts, examples, explanation and relevance.`, marks: 7 }
+    ];
+
     const prompt = `Create a ${type} assessment for a Zambian school. Return ONLY valid JSON, no markdown.\n` +
-      `Curriculum: ${curriculumType.toUpperCase()}\nSubject: ${subject}\nGrade/Form: ${grade}\nTerm: ${term}\nSpecific topic: ${topic}\nSub-topic: ${subtopic}\nTitle: ${title}\n` +
-      `Verified syllabus competence/outcome: ${competence || 'Not supplied'}\nExpected standard: ${expectedStandard || 'Not supplied'}\nSource evidence: ${String(curriculumEvidence).slice(0, 3500)}\n` +
-      `Instructions/context: ${description || 'Assess only the stated topic and sub-topic.'}\n` +
+      `Subject: ${subject}\nGrade/Form: ${grade}\nSpecific topic: ${topic}\nTitle: ${title}\n` +
+      `Instructions/context: ${description || 'Use the stated topic only.'}\n` +
       `Return exactly: {"description":"...","questions":[{"id":"q1","type":"multiple-choice|short-answer|essay","question":"...","options":["..."],"answer":"...","marks":2}]}\n` +
-      `Create 5-10 questions. Questions MUST assess the supplied topic/sub-topic and the verified competence/expected standard. Do not ask generic subject questions or introduce content outside the supplied source evidence. Include a mixture of recall, application and reasoning where appropriate to the grade. For multiple-choice use exactly four plausible options. Include concise marking answers and marks. Ensure the JSON is syntactically valid.`;
+      `Create 5-10 questions. Questions MUST be specifically about ${topic}, not generic ${subject}. Include a mixture of question types. Use realistic school-level content. For multiple-choice use exactly four options. Include concise marking answers. Ensure the JSON is syntactically valid.`;
 
     let generated = null;
     try {
@@ -3831,20 +3725,16 @@ app.post('/api/assessments/generate', authenticate, async (req, res) => {
       console.error('Assessment AI generation failed:', aiError?.message || aiError);
     }
 
-    if (!Array.isArray(generated?.questions) || !generated.questions.length) return res.status(503).json({ error: 'The assessment generator did not return a valid topic-specific question set. Please retry; generic fallback questions are disabled.', code: 'ASSESSMENT_GENERATION_NOT_SPECIFIC' });
-
     const questions = Array.isArray(generated?.questions) && generated.questions.length
       ? generated.questions.map((q, i) => ({
           id: q.id || `q${i + 1}`,
-          type: q.type === 'multiple-choice' && Array.isArray(q.options) && q.options.length === 4
-            ? 'multiple-choice'
-            : (['short-answer', 'essay'].includes(q.type) ? q.type : 'short-answer'),
-          question: String(q.question || `Explain ${topic} in relation to the verified syllabus outcome.`),
-          options: q.type === 'multiple-choice' && Array.isArray(q.options) && q.options.length === 4 ? q.options : undefined,
+          type: ['multiple-choice', 'short-answer', 'essay'].includes(q.type) ? q.type : 'short-answer',
+          question: String(q.question || `Explain ${topic}.`),
+          options: q.type === 'multiple-choice' ? (Array.isArray(q.options) ? q.options.slice(0, 4) : fallback[0].options) : undefined,
           answer: String(q.answer || ''),
           marks: Math.max(1, Number(q.marks) || 5)
         }))
-      : [];
+      : fallback;
 
     res.json({
       title,
@@ -3855,11 +3745,7 @@ app.post('/api/assessments/generate', authenticate, async (req, res) => {
       description: generated?.description || description || `Assessment on ${topic}`,
       questions,
       maxScore: questions.reduce((sum, q) => sum + q.marks, 0),
-      source: 'deepseek',
-      curriculumSourceStatus: curriculumContext?.sourceStatus || (curriculumType === 'obc' ? 'OBC_SOURCE_NOT_INDEXED' : 'SOURCE_NOT_FOUND'),
-      curriculumSource: curriculumContext?.source || null,
-      curriculumMatch: curriculumContext?.match || null,
-      isCurriculumVerified: Boolean(curriculumContext?.matched)
+      source: generated ? 'deepseek' : 'fallback'
     });
   } catch (error) {
     console.error('Assessment generation error:', error);
@@ -4107,100 +3993,6 @@ const isAdmin = async (req, res, next) => {
     res.status(500).json({ error: 'Internal server error' });
   }
 };
-
-// ============ OFFICIAL SYLLABUS IMPORT CENTRE ============
-function parseSyllabusRows(text) {
-  const lines = String(text || '').split(/\r?\n/).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const rows = [];
-  const ignored = /^(page\s+\d+|contents|table of contents|ministry of education|curriculum development centre|republic of zambia|syllabus|term\s+[123]|grade\s+\d+|form\s+\d+)$/i;
-  for (const line of lines) {
-    if (line.length < 4 || line.length > 260 || ignored.test(line)) continue;
-    const cells = line.split(/\s*[|\t]\s*/).map(x => x.trim()).filter(Boolean);
-    if (cells.length >= 2) {
-      rows.push({ topic: cells[0] || '', subTopic: cells[1] || '', specificCompetence: cells[2] || '', expectedStandard: cells[3] || '', knowledge: cells[4] || '', skills: cells[5] || '', methods: cells[6] || '', resources: cells[7] || '', reference: '' });
-    } else if (/^(?:\d+(?:\.\d+)*[.)]?\s+|topic\s*[:\-]|unit\s*[:\-])/i.test(line)) {
-      const topic = line.replace(/^(?:\d+(?:\.\d+)*[.)]?\s+|topic\s*[:\-]\s*|unit\s*[:\-]\s*)/i, '').trim();
-      if (topic && !rows.some(r => curriculumKey(r.topic) === curriculumKey(topic))) rows.push({ topic, subTopic: '', specificCompetence: '', expectedStandard: '', knowledge: '', skills: '', methods: '', resources: '', reference: '' });
-    }
-  }
-  return rows.slice(0, 500);
-}
-
-app.get('/api/admin/curriculum/imports', authenticate, isAdmin, async (req, res) => {
-  try {
-    const imports = await prisma.curriculumImport.findMany({ orderBy: { createdAt: 'desc' }, take: 100, select: { id:true,fileName:true,curriculum:true,grade:true,subject:true,term:true,sourceTitle:true,sourceUrl:true,sourceBasis:true,rows:true,status:true,reviewNotes:true,approvedPackId:true,createdAt:true,updatedAt:true } });
-    res.json({ imports });
-  } catch (error) { res.status(500).json({ error: 'Could not load syllabus imports.' }); }
-});
-
-app.post('/api/admin/curriculum/imports', authenticate, isAdmin, syllabusUpload.single('file'), async (req, res) => {
-  try {
-    if (!req.file) return res.status(400).json({ error: 'Choose a syllabus file to upload.' });
-    const { curriculum='cbc', grade='', subject='', term='', sourceTitle='', sourceUrl='', sourceBasis='' } = req.body;
-    if (!grade.trim() || !subject.trim() || !term.trim()) return res.status(400).json({ error: 'Grade/Form, subject and term are required.' });
-    if (!sourceBasis.trim()) return res.status(400).json({ error: 'Enter the issuing authority and source provenance before uploading.' });
-    const ext = req.file.originalname.split('.').pop().toLowerCase();
-    let extractedText = '';
-    if (ext === 'pdf') {
-      const parsed = await pdfParse(req.file.buffer);
-      extractedText = parsed.text || '';
-    } else if (ext === 'docx') {
-      const mammoth = require('mammoth');
-      const parsed = await mammoth.extractRawText({ buffer: req.file.buffer });
-      extractedText = parsed.value || '';
-    } else extractedText = req.file.buffer.toString('utf8');
-    extractedText = extractedText.replace(/\u0000/g, '').slice(0, 500000);
-    if (extractedText.trim().length < 40) return res.status(422).json({ error: 'Very little text could be extracted. This may be a scanned PDF. Use an OCR/text-searchable copy or enter the topics manually after upload.' });
-    const rows = parseSyllabusRows(extractedText);
-    const record = await prisma.curriculumImport.create({ data: { userId:req.userId,fileName:req.file.originalname,curriculum:String(curriculum).toLowerCase(),grade:grade.trim(),subject:subject.trim(),term:term.trim(),sourceTitle:sourceTitle.trim() || req.file.originalname,sourceUrl:sourceUrl.trim(),sourceBasis:sourceBasis.trim(),extractedText,rows,status:'pending' }, select:{id:true,fileName:true,curriculum:true,grade:true,subject:true,term:true,sourceTitle:true,sourceUrl:true,sourceBasis:true,rows:true,status:true,createdAt:true} });
-    res.status(201).json({ import: record, extractedCharacterCount: extractedText.length, candidateRowCount: rows.length, reviewRequired: true, warning: 'Extraction is a draft only. Verify every topic, competence and standard against the original official document before approval.' });
-  } catch (error) { console.error('Syllabus import failed:', error); res.status(500).json({ error: error.message || 'Could not process syllabus file.' }); }
-});
-
-app.put('/api/admin/curriculum/imports/:id', authenticate, isAdmin, async (req, res) => {
-  try {
-    const current = await prisma.curriculumImport.findUnique({ where:{id:req.params.id} });
-    if (!current) return res.status(404).json({ error:'Import not found.' });
-    if (current.status !== 'pending') return res.status(409).json({ error:'Only pending imports can be edited.' });
-    const rows = Array.isArray(req.body.rows) ? req.body.rows.slice(0,500) : null;
-    if (!rows || !rows.length || rows.some(r => !String(r.topic || '').trim())) return res.status(400).json({ error:'At least one row with a topic is required.' });
-    const cleanRows = rows.map(r => ({ topic:String(r.topic||'').trim(),subTopic:String(r.subTopic||'').trim(),specificCompetence:String(r.specificCompetence||'').trim(),expectedStandard:String(r.expectedStandard||'').trim(),knowledge:String(r.knowledge||'').trim(),skills:String(r.skills||'').trim(),values:String(r.values||'').trim(),methods:String(r.methods||'').trim(),resources:String(r.resources||'').trim(),reference:String(r.reference||'').trim() }));
-    const updated = await prisma.curriculumImport.update({ where:{id:current.id},data:{rows:cleanRows,reviewNotes:String(req.body.reviewNotes||'')} });
-    res.json({ import: { id:updated.id,rows:updated.rows,status:updated.status,reviewNotes:updated.reviewNotes } });
-  } catch (error) { res.status(500).json({ error:'Could not save reviewed rows.' }); }
-});
-
-app.post('/api/admin/curriculum/imports/:id/approve', authenticate, isAdmin, async (req, res) => {
-  try {
-    const record = await prisma.curriculumImport.findUnique({ where:{id:req.params.id} });
-    if (!record) return res.status(404).json({ error:'Import not found.' });
-    if (record.status !== 'pending') return res.status(409).json({ error:'This import has already been reviewed.' });
-    const rows = Array.isArray(record.rows) ? record.rows : [];
-    if (!rows.length || rows.some(r => !String(r.topic||'').trim())) return res.status(400).json({ error:'Review and add valid topic rows before approval.' });
-    if (String(record.reviewNotes || '').trim().length < 12) return res.status(400).json({ error:'Add administrator review notes confirming the source authority and that the extracted rows were checked against the original document.' });
-    const version = (await prisma.curriculumPack.aggregate({ where:{curriculum:record.curriculum,grade:record.grade,subject:record.subject,term:record.term}, _max:{version:true} }))._max.version || 0;
-    const result = await prisma.$transaction(async tx => {
-      await tx.curriculumPack.updateMany({ where:{curriculum:record.curriculum,grade:record.grade,subject:record.subject,term:record.term,active:true},data:{active:false} });
-      const pack = await tx.curriculumPack.create({ data:{createdById:req.userId,curriculum:record.curriculum,grade:record.grade,subject:record.subject,term:record.term,version:version+1,sourceTitle:record.sourceTitle,sourceUrl:record.sourceUrl,sourceBasis:record.sourceBasis,rows,active:true} });
-      await tx.curriculumImport.update({ where:{id:record.id},data:{status:'approved',approvedPackId:pack.id} });
-      return pack;
-    });
-    res.json({ message:'Curriculum pack approved and activated.',pack:{id:result.id,grade:result.grade,subject:result.subject,term:result.term,version:result.version,rowCount:rows.length} });
-  } catch (error) { console.error('Curriculum approval failed:',error); res.status(500).json({ error:'Could not approve curriculum pack.' }); }
-});
-
-app.post('/api/admin/curriculum/imports/:id/reject', authenticate, isAdmin, async (req, res) => {
-  try {
-    const result = await prisma.curriculumImport.updateMany({ where:{id:req.params.id,status:'pending'},data:{status:'rejected',reviewNotes:String(req.body.reason||'Rejected during source review')} });
-    if (!result.count) return res.status(404).json({ error:'Pending import not found.' });
-    res.json({ message:'Import rejected.' });
-  } catch (error) { res.status(500).json({ error:'Could not reject import.' }); }
-});
-
-app.get('/api/admin/curriculum/packs', authenticate, isAdmin, async (req,res) => {
-  try { const packs=await prisma.curriculumPack.findMany({orderBy:[{grade:'asc'},{subject:'asc'},{version:'desc'}],take:200,select:{id:true,curriculum:true,grade:true,subject:true,term:true,version:true,sourceTitle:true,sourceUrl:true,sourceBasis:true,rows:true,active:true,approvedAt:true}}); res.json({packs}); }
-  catch(error){res.status(500).json({error:'Could not load approved packs.'});}
-});
 
 // Manual payment verification: admin checks the transaction in the mobile-money account
 // and approves or rejects the teacher's request.
@@ -4850,12 +4642,9 @@ app.get('/api/curriculum/subjects', async (req, res) => {
         console.warn(`⚠️ CDC subject catalog unavailable: ${error.message}`);
       }
     }
-    let importedSubjects = [];
-    try { importedSubjects = (await prisma.curriculumPack.findMany({ where:{ active:true, curriculum, ...(grade ? {grade} : {}), ...(term ? {term} : {}) }, select:{subject:true}, distinct:['subject'] })).map(x=>x.subject); } catch (_) {}
-    const subjects = [...new Set([...catalog, ...localSources.map((s) => s.subject).filter(Boolean), ...cdcSubjects, ...importedSubjects])].sort();
+    const subjects = [...new Set([...catalog, ...localSources.map((s) => s.subject).filter(Boolean), ...cdcSubjects])].sort();
     const sourceBySubject = {};
     for (const source of localSources) sourceBySubject[source.subject] = true;
-    for (const subjectName of importedSubjects) sourceBySubject[subjectName] = true;
     if (curriculum === 'cbc') {
       for (const subject of subjects) {
         if (getRegisteredOfficialSource(subject)) sourceBySubject[subject] = true;
@@ -4882,27 +4671,27 @@ app.get('/api/curriculum/topics', async (req, res) => {
     if (curriculum === 'cbc') {
       try {
         const cdcResources = await listCDCResources({ grade, subject, term });
-        const cdcRows = await loadCDCRows({ grade, subject, term });
+        let officialRows = await loadCDCRows({ grade, subject, term });
+        // The topic picker checks the Ministry syllabus automatically when the
+        // CDC library has no extractable rows for this grade/subject/term.
+        let ministryRows = [];
+        if (!officialRows.length) ministryRows = await loadMinistryRows({ grade, subject, term });
+        const cdcRows = [...officialRows, ...ministryRows];
         if (cdcResources.length || cdcRows.length) {
-          sources = cdcResources.length
-            ? cdcResources.map((r) => ({ curriculum: 'cbc', subject, grade, term, sourceType: 'cdc_digital_library', sourceBasis: 'CDC Digital Library — Curriculum Development Centre, Ministry of Education, Zambia', officialSource: r.url, title: r.title, file: `cdc:${r.id}` }))
-            : [{ curriculum: 'cbc', subject, grade, term, sourceType: 'ministry_dcd_syllabus', sourceBasis: 'Ministry of Education, Directorate of Curriculum Development — finalized syllabus', officialSource: cdcRows[0]?.officialSource || '', title: cdcRows[0]?.cdcResourceTitle || `${subject} ${grade} finalized syllabus`, file: 'ministry:dcd' }];
-          rows = cdcRows.map((r) => ({ ...r, _source: { subject, grade, term, sourceType: r.sourceType || (cdcResources.length ? 'cdc_digital_library' : 'ministry_dcd_syllabus'), sourceBasis: r.sourceBasis || (cdcResources.length ? 'CDC Digital Library — Curriculum Development Centre, Ministry of Education, Zambia' : 'Ministry of Education, Directorate of Curriculum Development — finalized syllabus'), officialSource: r.cdcResourceUrl || r.officialSource || '', file: `${cdcResources.length ? 'cdc' : 'ministry'}:${r.cdcResourceTitle || ''}` } }));
+          sources = [
+            ...cdcResources.map((r) => ({ curriculum: 'cbc', subject, grade, term, sourceType: 'cdc_digital_library', sourceBasis: 'CDC Digital Library — Curriculum Development Centre, Ministry of Education, Zambia', officialSource: r.url, title: r.title, file: `cdc:${r.id}` })),
+            ...ministryRows.slice(0, 8).map((r) => ({ curriculum: 'cbc', subject, grade, term, sourceType: r.sourceType || 'ministry_dcd_syllabus', sourceBasis: r.sourceBasis || 'Ministry of Education, Directorate of Curriculum Development — finalized syllabus', officialSource: r.officialSource || '', title: r.cdcResourceTitle || `${subject} official syllabus`, file: `ministry:${r.cdcResourceTitle || ''}` }))
+          ];
+          rows = cdcRows.map((r) => ({ ...r, _source: { subject, grade, term, sourceType: r.sourceType || 'cdc_digital_library', sourceBasis: r.sourceBasis || 'Official CDC / Ministry of Education curriculum resource', officialSource: r.cdcResourceUrl || r.officialSource || '', file: `${String(r.sourceType || '').includes('ministry') ? 'ministry' : 'cdc'}:${r.cdcResourceTitle || ''}` } }));
         }
       } catch (error) { console.warn(`⚠️ CDC topics unavailable: ${error.message}`); }
     }
-    {
-      try {
-        const approved = await prisma.curriculumPack.findMany({ where: { active: true, curriculum, ...(grade ? { grade } : {}), ...(subject ? { subject } : {}), ...(term ? { term } : {}) }, orderBy: { approvedAt: 'desc' } });
-        for (const pack of approved) {
-          sources.push({ curriculum: pack.curriculum, subject: pack.subject, grade: pack.grade, term: pack.term, sourceType: 'admin_approved_curriculum_pack', sourceBasis: pack.sourceBasis, officialSource: pack.sourceUrl, title: pack.sourceTitle, version: pack.version, file: `approved:${pack.id}` });
-          rows.push(...(Array.isArray(pack.rows) ? pack.rows : []).map(row => ({ ...row, _source: { subject: pack.subject, grade: pack.grade, term: pack.term, sourceType: 'admin_approved_curriculum_pack', sourceBasis: pack.sourceBasis, officialSource: pack.sourceUrl, file: `approved:${pack.id}`, version: pack.version } })));
-        }
-      } catch (error) { console.warn('Approved packs unavailable:', error.message); }
-    }
     const topics = [...new Set(rows.map((r) => r.topic).filter(Boolean))];
     const subtopics = [...new Set(rows.map((r) => r.subTopic || r.subtopic).filter(Boolean))];
-    res.json({ curriculum, grade, subject, term, hasLocalSource: sources.length > 0, hasCDCSource: sources.some(s => s.sourceType === 'cdc_digital_library'), sourceStatus: sources.some(s => s.sourceType === 'cdc_digital_library') ? 'VERIFIED_CDC_LIBRARY_AVAILABLE' : (sources.length ? 'VERIFIED_LOCAL_PACK_AVAILABLE' : 'NO_CDC_SOURCE'), topics, subtopics, rows, sources });
+    const hasCdcIndexedRows = rows.some(r => r.sourceType === 'cdc_digital_library' || r._source?.sourceType === 'cdc_digital_library');
+    const hasMinistryIndexedRows = rows.some(r => String(r.sourceType || r._source?.sourceType || '').includes('ministry'));
+    const sourceStatus = hasCdcIndexedRows ? 'OFFICIAL_CDC_TOPICS_INDEXED' : (hasMinistryIndexedRows ? 'OFFICIAL_MINISTRY_TOPICS_INDEXED' : (rows.length ? 'LOCAL_CURRICULUM_TOPICS_AVAILABLE' : (sources.length ? 'OFFICIAL_DOCUMENTS_FOUND_TOPICS_NOT_INDEXED' : 'OFFICIAL_SOURCE_NOT_FOUND')));
+    res.json({ curriculum, grade, subject, term, hasLocalSource: sources.length > 0, hasCDCSource: sources.some(s => s.sourceType === 'cdc_digital_library'), sourceStatus, topics, subtopics, rows, sources });
   } catch (error) {
     res.status(500).json({ error: 'Failed to load curriculum topics' });
   }
@@ -4916,13 +4705,27 @@ app.get('/api/curriculum/status', async (req, res) => {
     const term = String(req.query.term || '');
     let sources = listCurriculumSources({ curriculum, grade, subject, term });
     let cdcResources = [];
+    let ministryRows = [];
     if (curriculum === 'cbc') {
       try { cdcResources = await listCDCResources({ grade, subject, term }); } catch (error) { console.warn(`⚠️ CDC status lookup failed: ${error.message}`); }
       if (cdcResources.length) sources = cdcResources.map(r => ({ curriculum: 'cbc', subject, grade, term, sourceType: 'cdc_digital_library', title: r.title, officialSource: r.url, file: `cdc:${r.id}` }));
+      if (!cdcResources.length) {
+        try {
+          ministryRows = await loadMinistryRows({ grade, subject, term });
+          if (ministryRows.length) sources = [...sources, ...ministryRows.slice(0, 8).map(r => ({ curriculum: 'cbc', subject, grade, term, sourceType: r.sourceType || 'ministry_dcd_syllabus', title: r.cdcResourceTitle || `${subject} official syllabus`, officialSource: r.officialSource || '' }))];
+        } catch (error) { console.warn(`⚠️ Ministry syllabus status lookup failed: ${error.message}`); }
+      }
     }
     const officialSource = curriculum === 'cbc' ? getRegisteredOfficialSource(subject) : null;
-    const status = curriculum === 'cbc' ? (cdcResources.length ? 'VERIFIED_CDC_LIBRARY_AVAILABLE' : (sources.length ? 'VERIFIED_LOCAL_PACK_AVAILABLE' : (officialSource ? 'OFFICIAL_SOURCE_REGISTERED_NO_LOCAL_PACK' : 'NO_CDC_SOURCE'))) : 'OBC_MODE';
-    res.json({ curriculum, grade, subject, term, status, sources, cdcResources, officialSource: officialSource || null, references: curriculum === 'cbc' ? getReferenceTitles({ subject, grade, term }) : [] });
+    let status = 'OBC_MODE';
+    if (curriculum === 'cbc') {
+      if (cdcResources.length) status = 'OFFICIAL_CDC_RESOURCES_FOUND';
+      else if (ministryRows.length) status = 'OFFICIAL_MINISTRY_SYLLABUS_FOUND';
+      else if (sources.length) status = 'LOCAL_CURRICULUM_INDEX_AVAILABLE';
+      else if (officialSource) status = 'OFFICIAL_SOURCE_REGISTERED_NO_INDEX';
+      else status = 'OFFICIAL_SOURCE_NOT_FOUND';
+    }
+    res.json({ curriculum, grade, subject, term, status, sources, cdcResources, ministryDocumentsFound: ministryRows.length, officialSource: officialSource || null, references: curriculum === 'cbc' ? getReferenceTitles({ subject, grade, term }) : [] });
   } catch (error) {
     res.status(500).json({ error: 'Failed to load curriculum status' });
   }
@@ -4993,79 +4796,6 @@ function plannerPdf(data, type, res) {
   }
   doc.end();
 }
-
-// Persist teacher planning documents. Each record is isolated to its owner.
-const PLANNER_TYPES = ['record-of-work', 'weekly-forecast'];
-app.get('/api/planner/from-scheme/:schemeId/:type', authenticate, async (req, res) => {
-  try {
-    const { schemeId, type } = req.params;
-    if (!PLANNER_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid planner type' });
-    const scheme = await prisma.scheme.findFirst({ where: { id: schemeId, userId: req.userId } });
-    if (!scheme) return res.status(404).json({ error: 'Scheme not found' });
-    const weeks = Array.isArray(scheme.weeks) ? scheme.weeks : [];
-    const rows = [];
-    for (const item of weeks) {
-      const week = Number(item.week || rows.length + 1);
-      const nested = Array.isArray(item.topics) ? item.topics[0] || {} : {};
-      const topic = item.topic || nested.topic || '';
-      const subTopic = item.subTopic || item.subtopic || nested.subTopic || nested.subtopic || '';
-      const competence = item.specificCompetences || item.specificCompetence || nested.specificCompetence || nested.specificOutcome || '';
-      if (!topic && !item.isAssessment && !item.isRevision) continue;
-      if (type === 'record-of-work') {
-        rows.push({ week: String(week), date: '', topic, subTopic, workCovered: '', remarks: '' });
-      } else {
-        const outcomes = Array.isArray(competence) ? competence.join('; ') : String(competence || '');
-        const methods = item.strategies || item.methods || nested.methods || '';
-        const aids = item.resources || item.aids || nested.aids || '';
-        const refs = item.reference || item.references || nested.references || '';
-        for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']) {
-          rows.push({ week: String(week), unit: topic, day, topicSubtopic: [topic, subTopic].filter(Boolean).join(' — '), learningOutcomes: outcomes, teachingMethods: Array.isArray(methods) ? methods.join(', ') : String(methods), aids: Array.isArray(aids) ? aids.join(', ') : String(aids), references: Array.isArray(refs) ? refs.join('; ') : String(refs), comments: '' });
-        }
-      }
-    }
-    res.json({ title: `${scheme.subject} ${type === 'weekly-forecast' ? 'Weekly Forecast' : 'Record of Work'} — ${scheme.term}`, subject: scheme.subject, grade: scheme.grade, term: scheme.term, year: scheme.year, teacher: scheme.teacherName || '', school: scheme.school || '', rows, sourceSchemeId: scheme.id, curriculum: scheme.curriculum });
-  } catch (error) { console.error('Scheme-to-planner conversion error:', error); res.status(500).json({ error: 'Failed to prepare planning document from Scheme of Work' }); }
-});
-
-app.get('/api/planner/:type', authenticate, async (req, res) => {
-  try {
-    const type = req.params.type;
-    if (!PLANNER_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid planner type' });
-    const docs = await prisma.plannerDocument.findMany({ where: { userId: req.userId, type }, orderBy: { updatedAt: 'desc' } });
-    res.json(docs);
-  } catch (error) { console.error('Planner list error:', error); res.status(500).json({ error: 'Failed to load saved planning documents' }); }
-});
-app.post('/api/planner/:type', authenticate, async (req, res) => {
-  try {
-    const type = req.params.type;
-    if (!PLANNER_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid planner type' });
-    const data = plannerPayload(req.body);
-    if (!data.subject || !data.grade || !Array.isArray(data.rows) || !data.rows.length) return res.status(400).json({ error: 'Subject, grade and at least one planning row are required' });
-    const doc = await prisma.plannerDocument.create({ data: { userId: req.userId, type, ...data } });
-    res.status(201).json(doc);
-  } catch (error) { console.error('Planner save error:', error); res.status(500).json({ error: 'Failed to save planning document' }); }
-});
-app.put('/api/planner/:type/:id', authenticate, async (req, res) => {
-  try {
-    const type = req.params.type;
-    if (!PLANNER_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid planner type' });
-    const existing = await prisma.plannerDocument.findFirst({ where: { id: req.params.id, userId: req.userId, type } });
-    if (!existing) return res.status(404).json({ error: 'Planning document not found' });
-    const data = plannerPayload(req.body);
-    const doc = await prisma.plannerDocument.update({ where: { id: existing.id }, data });
-    res.json(doc);
-  } catch (error) { console.error('Planner update error:', error); res.status(500).json({ error: 'Failed to update planning document' }); }
-});
-app.delete('/api/planner/:type/:id', authenticate, async (req, res) => {
-  try {
-    const type = req.params.type;
-    if (!PLANNER_TYPES.includes(type)) return res.status(400).json({ error: 'Invalid planner type' });
-    const existing = await prisma.plannerDocument.findFirst({ where: { id: req.params.id, userId: req.userId, type } });
-    if (!existing) return res.status(404).json({ error: 'Planning document not found' });
-    await prisma.plannerDocument.delete({ where: { id: existing.id } });
-    res.status(204).send();
-  } catch (error) { console.error('Planner delete error:', error); res.status(500).json({ error: 'Failed to delete planning document' }); }
-});
 
 app.post('/api/planner/export/:type/word', authenticate, async (req,res)=>{
   try {
