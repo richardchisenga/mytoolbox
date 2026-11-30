@@ -6,6 +6,10 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
+function isLegacyOBCGrade(value: string) {
+  return /^(?:grade\\s*(?:[7-9]|1[0-2])|form\\s*[56])$/i.test(String(value || "").trim());
+}
+
 export default function GeneratePage() {
   const router = useRouter();
   const [topic, setTopic] = useState("");
@@ -58,7 +62,9 @@ export default function GeneratePage() {
         const data = await response.json();
         if (!response.ok) throw new Error(data?.error || "Could not load your registered teaching details.");
         setTeacherProfile(data);
-        setGrade(Array.isArray(data.grades) ? data.grades[0] || "" : "");
+        const initialGrade = Array.isArray(data.grades) ? data.grades[0] || "" : "";
+        if (isLegacyOBCGrade(initialGrade)) setCurriculum("obc");
+        setGrade(initialGrade);
         setSubject(Array.isArray(data.subjects) ? data.subjects[0] || "" : "");
       } catch (e: any) {
         setError(e.message || "Could not load your registered teaching details.");
@@ -68,8 +74,16 @@ export default function GeneratePage() {
   }, [router]);
 
   useEffect(() => {
-    if (grade && !gradeOptions.includes(grade)) setGrade(gradeOptions[0] || "");
+    if (grade && !gradeOptions.includes(grade) && !isLegacyOBCGrade(grade)) {
+      setGrade(gradeOptions[0] || "");
+    }
   }, [grade, gradeOptions]);
+
+  useEffect(() => {
+    if (grade && isLegacyOBCGrade(grade) && curriculum !== "obc") {
+      setCurriculum("obc");
+    }
+  }, [grade, curriculum]);
 
   useEffect(() => {
     if (subject && !registeredSubjects.includes(subject)) setSubject(registeredSubjects[0] || "");
@@ -525,9 +539,12 @@ export default function GeneratePage() {
             <button
               key={idx}
               onClick={() => {
+                setCurriculum(isLegacyOBCGrade(qt.grade) ? "obc" : "cbc");
                 setGrade(qt.grade);
                 setSubject(qt.subject);
                 setTopic(qt.topic);
+                setSubtopic("");
+                setError("");
               }}
               className="px-3 py-1 bg-white border border-gray-300 rounded-lg text-sm hover:border-gray-500"
             >
@@ -554,7 +571,12 @@ export default function GeneratePage() {
                 <label className="block text-sm font-medium text-gray-700">Curriculum Type</label>
                 <select
                   value={curriculum}
-                  onChange={(e) => setCurriculum(e.target.value)}
+                  onChange={(e) => {
+                    const nextCurriculum = e.target.value;
+                    if (nextCurriculum === "cbc" && isLegacyOBCGrade(grade)) setGrade("");
+                    setCurriculum(nextCurriculum);
+                    setError("");
+                  }}
                   className="mt-1 w-full p-3 border border-gray-300 rounded-md focus:outline-none focus:ring-1 focus:ring-gray-400"
                 >
                   <option value="cbc">CBC (Competency-Based Curriculum)</option>
@@ -590,7 +612,7 @@ export default function GeneratePage() {
                   <option value="">Select your registered grade / form</option>
                   {gradeOptions.map((option) => <option key={option} value={option}>{option}</option>)}
                 </select>
-                <p className="text-xs text-gray-500 mt-1">Only grades/forms in your teacher registration are available. Curriculum rules may further limit which syllabus version applies.</p>
+                <p className="text-xs text-gray-500 mt-1">Grade 7–12 and Forms 5–6 use OBC in MyToolbox. CBC secondary subjects such as Biology use Forms 1–4.</p>
               </div>
 
               <div>
