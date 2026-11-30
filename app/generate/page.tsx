@@ -724,13 +724,31 @@ export default function GeneratePage() {
                     </div>
                   );
                 })()}
-                {Array.isArray(generatedLesson.teacherMaterialsUsed) && generatedLesson.teacherMaterialsUsed.length > 0 && (
+                {Array.isArray(generatedLesson.teacherMaterialsUsed) && generatedLesson.teacherMaterialsUsed.length > 0 ? (
                   <div className="mt-3 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-                    <strong>Teacher materials used:</strong>
-                    <ul className="mt-1 list-disc pl-5">{generatedLesson.teacherMaterialsUsed.map((item: any) => <li key={item.id}>{item.title} <span className="text-xs text-blue-700">(teacher-provided {String(item.documentType || "notes").replace(/-/g, " ")})</span></li>)}</ul>
-                    <p className="mt-1 text-xs text-blue-800">These private teaching references were used as supplementary content, not as official curriculum verification.</p>
+                    <strong>Teacher-book passages retrieved and supplied to AI:</strong>
+                    <ul className="mt-2 space-y-2">{generatedLesson.teacherMaterialsUsed.map((item: any) => (
+                      <li key={item.id} className="rounded-md bg-white/70 p-2">
+                        <div className="font-semibold">{item.title}</div>
+                        <div className="text-xs text-blue-700">{item.fileName || "Teacher library document"} · {String(item.documentType || "notes").replace(/-/g, " ")}</div>
+                        {Array.isArray(item.locations) && item.locations.length > 0 && <div className="mt-1 text-xs font-medium">Source location: {item.locations.join("; ")}</div>}
+                        {Array.isArray(item.matchedTerms) && item.matchedTerms.length > 0 && <div className="mt-1 text-xs">Matched terms: {item.matchedTerms.join(", ")}</div>}
+                        {item.evidencePreview && <p className="mt-1 text-xs leading-5 text-blue-950">“{item.evidencePreview}”</p>}
+                      </li>
+                    ))}</ul>
+                    <p className="mt-2 text-xs text-blue-800">These are passages actually retrieved from your uploaded documents and included in the AI prompt. They are supplementary teacher references, not official CDC/Ministry verification.</p>
                   </div>
-                )}
+                ) : generatedLesson.teacherMaterialUsageStatus === "AI_FALLBACK_NO_TEACHER_MATERIALS_USED" ? (
+                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                    <strong>A matching teacher document was found, but it was not used.</strong>
+                    <p className="mt-1 text-xs">The AI service failed and MyToolbox generated a local fallback lesson. Retry generation after the AI service is available.</p>
+                  </div>
+                ) : generatedLesson.teacherMaterialUsageStatus === "NO_TOPIC_MATCHED_TEACHER_MATERIALS" ? (
+                  <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                    <strong>Your uploaded textbook was not used for this lesson.</strong>
+                    <p className="mt-1 text-xs">No sufficiently relevant passage was retrieved for this grade, subject and topic. Check the document assignment and extracted text in Teaching Library.</p>
+                  </div>
+                ) : null}
               </div>
               <div className="flex gap-2">
                 <button
