@@ -36,8 +36,8 @@ export default function RegisterPage() {
   const handleStep2Submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    const selectedGrades = [...new Set(grades.map((item) => item.trim()).filter(Boolean))];
-    const selectedSubjects = [...new Set(subjects.map((item) => item.trim()).filter(Boolean))];
+    const selectedGrades = Array.from(new Set(grades.map((item) => item.trim()).filter(Boolean)));
+    const selectedSubjects = Array.from(new Set(subjects.map((item) => item.trim()).filter(Boolean)));
     if (!school.trim() || !province || !district.trim()) {
       setError("Enter your registered school, province and district.");
       return;
