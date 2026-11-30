@@ -210,7 +210,7 @@ export default function AssessmentsPage() {
   <div class="subtitle">${escapeHtml(assessmentType)}</div>
   <table class="meta">
     <tr><td><strong>Grade / Form:</strong> ${escapeHtml(data.grade || "")}</td><td><strong>Subject:</strong> ${escapeHtml(data.subject || "")}</td></tr>
-    <tr><td><strong>Topic:</strong> ${escapeHtml(data.topic || topic || "")}</td><td><strong>Date:</strong> ${new Date().toLocaleDateString("en-GB")}</td></tr>
+    <tr><td><strong>Topic:</strong> ${escapeHtml(data.topic || "")}</td><td><strong>Date:</strong> ${new Date().toLocaleDateString("en-GB")}</td></tr>
     <tr><td><strong>Learner's Name:</strong> ______________________________</td><td><strong>Class / Stream:</strong> __________________</td></tr>
     <tr><td><strong>Time Allowed:</strong> __________________</td><td><strong>Total Marks:</strong> ${marks}</td></tr>
   </table>
@@ -222,7 +222,7 @@ export default function AssessmentsPage() {
 </body>
 </html>`;
 
-    const blob = new Blob(["\\ufeff", html], { type: "application/msword" });
+    const blob = new Blob(["\uFEFF", html], { type: "application/msword" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     const safeName = documentTitle.replace(/[^a-z0-9_-]+/gi, "_").replace(/^_+|_+$/g, "") || "assessment";
