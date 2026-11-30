@@ -33,6 +33,8 @@ export default function NotesPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [testGrade, setTestGrade] = useState("");
+  const [testSubject, setTestSubject] = useState("");
   const [testTopic, setTestTopic] = useState("");
   const [testSubtopic, setTestSubtopic] = useState("");
   const [testTerm, setTestTerm] = useState("");
@@ -52,6 +54,8 @@ export default function NotesPage() {
       setTeacherProfile(data);
       setGrade((current) => current || (Array.isArray(data.grades) ? data.grades[0] : "") || "");
       setSubject((current) => current || (Array.isArray(data.subjects) ? data.subjects[0] : "") || "");
+      setTestGrade((current) => current || (Array.isArray(data.grades) ? data.grades[0] : "") || "");
+      setTestSubject((current) => current || (Array.isArray(data.subjects) ? data.subjects[0] : "") || "");
     } catch (e: any) {
       setError(e.message || "Could not read your registered teaching details.");
     } finally {
@@ -164,14 +168,14 @@ export default function NotesPage() {
 
   const checkLibraryMatch = async () => {
     setError(""); setMessage(""); setMatchCheck(null);
-    if (!registeredGrades.includes(grade) || !registeredSubjects.includes(subject)) {
-      setError("Choose a grade/form and subject from your registered teaching assignments first."); return;
+    if (!registeredGrades.includes(testGrade) || !registeredSubjects.includes(testSubject)) {
+      setError("Choose the grade/form and subject you are testing from your registered teaching assignments."); return;
     }
     if (!testTopic.trim()) { setError("Enter the topic you want to test."); return; }
     setCheckingMatch(true);
     try {
       const params = new URLSearchParams({
-        grade, subject, term: testTerm, topic: testTopic.trim(),
+        grade: testGrade, subject: testSubject, term: testTerm, topic: testTopic.trim(),
         subtopic: testSubtopic.trim(), curriculum
       });
       const response = await fetch(`${API}/api/notes/match-preview?${params.toString()}`, {
@@ -238,12 +242,14 @@ export default function NotesPage() {
             <h2 className="font-bold text-blue-950">Test whether AI can read your notes</h2>
             <p className="mt-1 text-xs leading-5 text-blue-900">This runs the same topic-matching retrieval used by lesson generation. It shows the exact uploaded passages that would be sent to the AI, without generating a lesson.</p>
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div><label className="mb-1 block text-xs font-semibold text-gray-700">Test grade / form</label><select className={inputClass} value={testGrade} onChange={e=>setTestGrade(e.target.value)} disabled={profileLoading || registeredGrades.length===0}><option value="">Select grade/form</option>{registeredGrades.map((item:string)=><option key={item} value={item}>{item}</option>)}</select></div>
+              <div><label className="mb-1 block text-xs font-semibold text-gray-700">Test subject</label><select className={inputClass} value={testSubject} onChange={e=>setTestSubject(e.target.value)} disabled={profileLoading || registeredSubjects.length===0}><option value="">Select subject</option>{registeredSubjects.map((item:string)=><option key={item} value={item}>{item}</option>)}</select></div>
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Topic</label><input className={inputClass} value={testTopic} onChange={e=>setTestTopic(e.target.value)} placeholder="e.g. Ecology"/></div>
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Subtopic</label><input className={inputClass} value={testSubtopic} onChange={e=>setTestSubtopic(e.target.value)} placeholder="e.g. Food chains and food webs"/></div>
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Term (optional)</label><select className={inputClass} value={testTerm} onChange={e=>setTestTerm(e.target.value)}><option value="">Any term</option><option value="Term 1">Term 1</option><option value="Term 2">Term 2</option><option value="Term 3">Term 3</option></select></div>
-              <div className="flex items-end"><button type="button" onClick={checkLibraryMatch} disabled={checkingMatch || profileLoading || !grade || !subject} className="btn-primary w-full disabled:opacity-50">{checkingMatch ? "Checking library..." : "Test AI matching"}</button></div>
+              <div className="flex items-end"><button type="button" onClick={checkLibraryMatch} disabled={checkingMatch || profileLoading || !testGrade || !testSubject} className="btn-primary w-full disabled:opacity-50">{checkingMatch ? "Checking library..." : "Test AI matching"}</button></div>
             </div>
-            <p className="mt-2 text-[11px] text-blue-800">Uses the selected registered grade/form, subject and curriculum above in the upload form.</p>
+            <p className="mt-2 text-[11px] text-blue-800">The test grade and subject are independent of the upload form. Set them to the same class and subject selected in your lesson generator.</p>
             {matchCheck?.diagnostics && <div className="mt-3 rounded-lg border border-blue-200 bg-white p-3 text-sm text-gray-800">
               <div className="font-semibold">{matchCheck.diagnostics.status}</div>
               <p className="mt-1 text-xs leading-5">{matchCheck.diagnostics.message}</p>
@@ -253,6 +259,8 @@ export default function NotesPage() {
                 <div>Term: <strong>{matchCheck.diagnostics.termMatches ?? 0}</strong></div>
                 <div>Topic passages: <strong>{matchCheck.diagnostics.topicMatchedDocuments ?? 0}</strong></div>
               </div>
+              <p className="mt-2 text-[11px] text-gray-600">Tested selection: <strong>{testGrade} · {testSubject}</strong></p>
+              {notes.length > 0 && <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3"><p className="mb-2 text-xs font-semibold text-amber-950">Saved document metadata shown in your library</p><div className="space-y-2">{notes.slice(0, 10).map((item:any)=><div key={item.id} className="rounded-md bg-white p-2"><div className="text-xs font-semibold text-gray-800">{item.title}</div><p className="mt-1 text-[11px] text-gray-600">Saved as: <strong>{item.grade || "No grade"}</strong> · <strong>{item.subject || "No subject"}</strong> · {item.term || "Any term"} · {(item.curriculum || "both").toUpperCase()}</p>{item.sourceFileName && <p className="mt-1 text-[11px] text-gray-500">File: {item.sourceFileName}</p>}</div>)}</div></div>}
               {Array.isArray(matchCheck.matches) && matchCheck.matches.length > 0 && <div className="mt-3 space-y-2">{matchCheck.matches.map((item:any)=><div key={item.id} className="rounded-md bg-blue-50 p-2"><div className="text-xs font-semibold">{item.title}</div><div className="text-[11px] text-gray-600">{item.fileName} · {(item.locations || []).join("; ")}</div><p className="mt-1 text-xs leading-5">{item.evidencePreview}</p></div>)}</div>}
             </div>}
           </div>
