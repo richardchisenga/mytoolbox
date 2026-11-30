@@ -35,6 +35,7 @@ export default function NotesPage() {
   const [message, setMessage] = useState("");
   const [testGrade, setTestGrade] = useState("");
   const [testSubject, setTestSubject] = useState("");
+  const [testCurriculum, setTestCurriculum] = useState("obc");
   const [testTopic, setTestTopic] = useState("");
   const [testSubtopic, setTestSubtopic] = useState("");
   const [testTerm, setTestTerm] = useState("");
@@ -176,7 +177,7 @@ export default function NotesPage() {
     try {
       const params = new URLSearchParams({
         grade: testGrade, subject: testSubject, term: testTerm, topic: testTopic.trim(),
-        subtopic: testSubtopic.trim(), curriculum
+        subtopic: testSubtopic.trim(), curriculum: testCurriculum
       });
       const response = await fetch(`${API}/api/notes/match-preview?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token()}` }
@@ -244,12 +245,13 @@ export default function NotesPage() {
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Test grade / form</label><select className={inputClass} value={testGrade} onChange={e=>setTestGrade(e.target.value)} disabled={profileLoading || registeredGrades.length===0}><option value="">Select grade/form</option>{registeredGrades.map((item:string)=><option key={item} value={item}>{item}</option>)}</select></div>
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Test subject</label><select className={inputClass} value={testSubject} onChange={e=>setTestSubject(e.target.value)} disabled={profileLoading || registeredSubjects.length===0}><option value="">Select subject</option>{registeredSubjects.map((item:string)=><option key={item} value={item}>{item}</option>)}</select></div>
+              <div><label className="mb-1 block text-xs font-semibold text-gray-700">Test curriculum</label><select className={inputClass} value={testCurriculum} onChange={e=>setTestCurriculum(e.target.value)}><option value="cbc">CBC</option><option value="obc">OBC</option></select></div>
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Topic</label><input className={inputClass} value={testTopic} onChange={e=>setTestTopic(e.target.value)} placeholder="e.g. Ecology"/></div>
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Subtopic</label><input className={inputClass} value={testSubtopic} onChange={e=>setTestSubtopic(e.target.value)} placeholder="e.g. Food chains and food webs"/></div>
               <div><label className="mb-1 block text-xs font-semibold text-gray-700">Term (optional)</label><select className={inputClass} value={testTerm} onChange={e=>setTestTerm(e.target.value)}><option value="">Any term</option><option value="Term 1">Term 1</option><option value="Term 2">Term 2</option><option value="Term 3">Term 3</option></select></div>
               <div className="flex items-end"><button type="button" onClick={checkLibraryMatch} disabled={checkingMatch || profileLoading || !testGrade || !testSubject} className="btn-primary w-full disabled:opacity-50">{checkingMatch ? "Checking library..." : "Test AI matching"}</button></div>
             </div>
-            <p className="mt-2 text-[11px] text-blue-800">The test grade and subject are independent of the upload form. Set them to the same class and subject selected in your lesson generator.</p>
+            <p className="mt-2 text-[11px] text-blue-800">Set the test grade, subject and curriculum to exactly match your lesson generator. Grade 12 Biology should be tested under OBC.</p>
             {matchCheck?.diagnostics && <div className="mt-3 rounded-lg border border-blue-200 bg-white p-3 text-sm text-gray-800">
               <div className="font-semibold">{matchCheck.diagnostics.status}</div>
               <p className="mt-1 text-xs leading-5">{matchCheck.diagnostics.message}</p>
@@ -260,7 +262,7 @@ export default function NotesPage() {
                 <div>Topic passages: <strong>{matchCheck.diagnostics.topicMatchedDocuments ?? 0}</strong></div>
               </div>
               {Array.isArray(matchCheck.diagnostics.libraryDocumentMetadata) && matchCheck.diagnostics.libraryDocumentMetadata.length > 0 && <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3"><p className="mb-2 text-xs font-semibold text-amber-950">Exact metadata comparison</p><div className="space-y-2">{matchCheck.diagnostics.libraryDocumentMetadata.map((item:any)=><div key={item.id} className="rounded-md bg-white p-2"><div className="text-xs font-semibold text-gray-800">{item.title}</div><p className="mt-1 text-[11px] text-gray-600">Saved grade/form: <strong>{item.grade || "Not assigned"}</strong> {item.gradeMatches ? "✓" : "✗"} · Saved subject: <strong>{item.subject || "Not assigned"}</strong> {item.subjectMatches ? "✓" : "✗"}</p><p className="mt-1 text-[11px] text-gray-600">Term: {item.term || "Any term"} · Curriculum: {(item.curriculum || "both").toUpperCase()}</p><p className="mt-1 text-[11px] font-medium text-amber-900">{item.matchReason}</p>{item.sourceFileName && <p className="mt-1 text-[11px] text-gray-500">File: {item.sourceFileName}</p>}</div>)}</div></div>}
-              <p className="mt-2 text-[11px] text-gray-600">Tested selection: <strong>{testGrade} · {testSubject}</strong></p>
+              <p className="mt-2 text-[11px] text-gray-600">Tested selection: <strong>{testGrade} · {testSubject} · {testCurriculum.toUpperCase()}</strong></p>
               {notes.length > 0 && <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3"><p className="mb-2 text-xs font-semibold text-amber-950">Saved document metadata shown in your library</p><div className="space-y-2">{notes.slice(0, 10).map((item:any)=><div key={item.id} className="rounded-md bg-white p-2"><div className="text-xs font-semibold text-gray-800">{item.title}</div><p className="mt-1 text-[11px] text-gray-600">Saved as: <strong>{item.grade || "No grade"}</strong> · <strong>{item.subject || "No subject"}</strong> · {item.term || "Any term"} · {(item.curriculum || "both").toUpperCase()}</p>{item.sourceFileName && <p className="mt-1 text-[11px] text-gray-500">File: {item.sourceFileName}</p>}</div>)}</div></div>}
               {Array.isArray(matchCheck.matches) && matchCheck.matches.length > 0 && <div className="mt-3 space-y-2">{matchCheck.matches.map((item:any)=><div key={item.id} className="rounded-md bg-blue-50 p-2"><div className="text-xs font-semibold">{item.title}</div><div className="text-[11px] text-gray-600">{item.fileName} · {(item.locations || []).join("; ")}</div><p className="mt-1 text-xs leading-5">{item.evidencePreview}</p></div>)}</div>}
             </div>}
