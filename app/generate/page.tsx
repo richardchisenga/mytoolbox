@@ -113,7 +113,7 @@ export default function GeneratePage() {
             classSize: parseInt(classSize),
             curriculum: curriculum,
             term: curriculum === "cbc" ? term : undefined,
-            subtopic: curriculum === "obc" ? subtopic : undefined,
+            subtopic,
           }),
         }
       );
@@ -749,6 +749,14 @@ export default function GeneratePage() {
                     <p className="mt-1 text-xs">No sufficiently relevant passage was retrieved for this grade, subject and topic. Check the document assignment and extracted text in Teaching Library.</p>
                   </div>
                 ) : null}
+                {generatedLesson.teacherMaterialRetrievalDiagnostics && (
+                  <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">
+                    <strong>Teaching Library check:</strong> {generatedLesson.teacherMaterialRetrievalDiagnostics.message || generatedLesson.teacherMaterialRetrievalDiagnostics.status}
+                    <div className="mt-1 text-xs text-slate-600">
+                      Documents in account: {generatedLesson.teacherMaterialRetrievalDiagnostics.totalLibraryDocuments ?? "—"} · Grade/subject matches: {generatedLesson.teacherMaterialRetrievalDiagnostics.gradeSubjectMatches ?? "—"} · Term matches: {generatedLesson.teacherMaterialRetrievalDiagnostics.termMatches ?? "—"} · Topic matches: {generatedLesson.teacherMaterialRetrievalDiagnostics.topicMatchedDocuments ?? 0}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex gap-2">
                 <button
