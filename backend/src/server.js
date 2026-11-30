@@ -2639,8 +2639,8 @@ app.post('/api/lessons/generate', authenticate, async (req, res) => {
     // Keep lesson-plan grade/form selection consistent with the curriculum mode.
     // CBC uses Grades 1–6 and Secondary Forms 1–4; OBC/legacy permits Grades 1–12 and Forms 1–6.
     const normalizedGrade = String(grade).trim().replace(/\s+/g, ' ');
-    const gradeMatch = normalizedGrade.match(/^Grade\s+(\d+)$/i);
-    const formMatch = normalizedGrade.match(/^Form\s+(\d+)$/i);
+    const gradeMatch = normalizedGrade.match(/^Grade\s*-?\s*(\d+)$/i);
+    const formMatch = normalizedGrade.match(/^Form\s*-?\s*(\d+)$/i);
     const gradeNumber = gradeMatch ? Number(gradeMatch[1]) : null;
     const formNumber = formMatch ? Number(formMatch[1]) : null;
 
