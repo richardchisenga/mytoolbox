@@ -141,8 +141,8 @@ export default function AdminDashboard() {
 
   async function saveTeachingAssignments() {
     if (!assignmentEditUser) return;
-    const grades = [...new Set(assignmentGrades.split(",").map(value => value.trim()).filter(Boolean))];
-    const subjects = [...new Set(assignmentSubjects.split(",").map(value => value.trim()).filter(Boolean))];
+    const grades = Array.from(new Set(assignmentGrades.split(",").map(value => value.trim()).filter(Boolean)));
+    const subjects = Array.from(new Set(assignmentSubjects.split(",").map(value => value.trim()).filter(Boolean)));
     if (!assignmentSchool.trim() || !grades.length || !subjects.length) {
       setError("Enter a school, at least one grade/form and at least one subject.");
       return;
