@@ -4032,14 +4032,12 @@ function normalizeLibraryCurriculum(value) {
 
 app.get('/api/notes', authenticate, async (req, res) => {
   try {
-    const teacher = await prisma.user.findUnique({ where: { id: req.userId }, select: { role: true, grades: true, subjects: true } });
-    if (!teacher) return res.status(404).json({ error: 'User not found.' });
-    if (teacher.role !== 'ADMIN' && (!teacher.grades?.length || !teacher.subjects?.length)) return res.json([]);
-    const where = teacher.role === 'ADMIN'
-      ? { userId: req.userId }
-      : { userId: req.userId, grade: { in: teacher.grades }, subject: { in: teacher.subjects } };
+    // The library is private to the authenticated owner. Do not hide a
+    // document merely because its old grade/subject metadata is no longer in
+    // the teacher's current assignments; otherwise the teacher cannot see or
+    // correct the metadata that is preventing AI retrieval.
     const notes = await prisma.note.findMany({
-      where,
+      where: { userId: req.userId },
       select: safeNoteSelect,
       orderBy: { updatedAt: 'desc' },
       take: 100
@@ -4205,7 +4203,9 @@ app.put('/api/notes/:id', authenticate, async (req, res) => {
     const { title, content, subject, grade, term, topic, documentType, curriculum } = req.body || {};
     const teacher = await prisma.user.findUnique({ where: { id: req.userId } });
     if (!teacher) return res.status(404).json({ error: 'User not found.' });
-    if (!enforceTeacherAssignment(teacher, existingNote.grade, existingNote.subject, res)) return;
+    // The teacher owns this private document, so allow its metadata to be
+    // corrected even when its previous assignment is outdated. The replacement
+    // grade and subject must still pass the registered-assignment check.
     if (!enforceTeacherLibraryScope(teacher, grade, subject, res)) return;
     const note = await prisma.note.update({
       where: { id: req.params.id },
