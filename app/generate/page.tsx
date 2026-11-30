@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 function isLegacyOBCGrade(value: string) {
-  return /^(?:grade\\s*(?:[7-9]|1[0-2])|form\\s*[56])$/i.test(String(value || "").trim());
+  return /^(?:grade\s*(?:[7-9]|1[0-2])|form\s*[56])$/i.test(String(value || "").trim());
 }
 
 export default function GeneratePage() {
