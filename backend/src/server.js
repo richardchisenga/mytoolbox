@@ -2440,6 +2440,7 @@ async function getTeacherLibraryContext(userId, { grade, subject, term, topic, s
     selectedTerm: String(term || ''),
     selectedTopic: String(topic || ''),
     selectedSubtopic: String(subtopic || ''),
+    libraryDocumentMetadata: [],
     message: ''
   };
 
@@ -2457,6 +2458,33 @@ async function getTeacherLibraryContext(userId, { grade, subject, term, topic, s
     take: 250
   });
   diagnostics.totalLibraryDocuments = candidates.length;
+  // Return metadata only from this authenticated teacher's own library. This
+  // allows the UI to explain exactly why a document did not match, without
+  // exposing extracted textbook contents.
+  diagnostics.libraryDocumentMetadata = candidates.slice(0, 20).map(note => {
+    const savedGrade = normalizeTeacherGrade(note.grade);
+    const savedSubject = normalizeTeacherLibraryText(note.subject);
+    const gradeMatches = savedGrade === wantedGrade;
+    const subjectMatches = savedSubject === wantedSubject;
+    return {
+      id: note.id,
+      title: note.title,
+      sourceFileName: note.sourceFileName || '',
+      grade: note.grade || '',
+      subject: note.subject || '',
+      term: note.term || '',
+      curriculum: note.curriculum || 'both',
+      gradeMatches,
+      subjectMatches,
+      matchReason: gradeMatches && subjectMatches
+        ? 'Grade and subject match'
+        : !gradeMatches && !subjectMatches
+          ? 'Saved grade/form and subject both differ'
+          : !gradeMatches
+            ? 'Saved grade/form differs'
+            : 'Saved subject differs'
+    };
+  });
 
   const gradeSubjectMatches = candidates.filter(note =>
     normalizeTeacherGrade(note.grade) === wantedGrade &&
