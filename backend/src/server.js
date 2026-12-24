@@ -10,7 +10,7 @@ const OpenAI = require('openai');
 const { Document, Packer, Paragraph, Table, TableRow, TableCell, HeadingLevel, AlignmentType, WidthType, TextRun } = require('docx');
 const PDFDocument = require('pdfkit');
 const crypto = require('crypto');
-const { isEmailConfigured, sendWelcomeEmail, sendPasswordResetEmail, sendEmail, buildBroadcastEmail, verifyUnsubscribeToken } = require('./utils/email');
+const { isEmailConfigured, getEmailProvider, sendWelcomeEmail, sendPasswordResetEmail, sendEmail, buildBroadcastEmail, verifyUnsubscribeToken } = require('./utils/email');
 const multer = require('multer');
 const pdfParse = require('pdf-parse');
 const mammoth = require('mammoth');
@@ -4624,7 +4624,7 @@ app.get('/api/admin/email/summary', authenticate, isAdmin, async (req, res) => {
       prisma.user.count({ where: { emailOptOut: true } }),
       prisma.user.count({ where: { emailOptOut: false, email: { not: '' } } })
     ]);
-    res.json({ totalUsers, eligibleRecipients, unsubscribed, configured: isEmailConfigured(), provider: 'Gmail SMTP' });
+    res.json({ totalUsers, eligibleRecipients, unsubscribed, configured: isEmailConfigured(), provider: getEmailProvider() });
   } catch (error) {
     console.error('Email summary error:', error);
     res.status(500).json({ error: 'Could not load email recipient summary.' });
